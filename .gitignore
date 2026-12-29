@@ -1,0 +1,12 @@
+/target/
+**/*.rs.bk
+*.pdb
+*.ini
+*.log
+*.old.*.exe
+*.prev.exe
+/test/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
