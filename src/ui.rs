@@ -12,9 +12,12 @@ use crate::i18n::{apply_language_pref, tr, LanguagePref};
 use crate::icons::IconCache;
 use crate::model::{
     wildcard_match, AppSession, Bookmark, ContextMenuMode, DriveBarMode, PaneSide, SortColumn,
-    TabState, UserSettings,
+    TabState, UserSettings, ViewMode,
 };
 use crate::shell_menu::show_windows_context_menu;
+use crate::thumb::{
+    is_image_ext, spawn_thumbnail_loader, ThumbReadyItem, ThumbnailStore, WM_APP_THUMB_READY,
+};
 use crate::win_util::{
     copy_text_to_clipboard, format_attributes_into, format_filetime_into, format_size,
     format_size_into, from_wide_null, msg_confirm, msg_error, msg_info, normalize_path,
@@ -49,11 +52,12 @@ use windows_sys::Win32::UI::Controls::{
     EM_SETSEL, HDI_TEXT, HDITEMW, HDM_SETITEMW, LVCF_FMT, LVCF_TEXT, LVCF_WIDTH, LVCFMT_LEFT,
     LVCFMT_RIGHT, LVCOLUMNW, LVIF_IMAGE, LVIF_STATE, LVIF_TEXT, LVIS_FOCUSED, LVIS_SELECTED,
     LVM_ENSUREVISIBLE, LVM_GETHEADER, LVM_GETNEXTITEM, LVM_INSERTCOLUMNW, LVM_REDRAWITEMS,
-    LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETIMAGELIST, LVM_SETITEMCOUNT, LVM_SETITEMSTATE,
-    LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVNI_FOCUSED, LVNI_SELECTED, LVS_EX_DOUBLEBUFFER,
-    LVS_EX_FULLROWSELECT, LVS_OWNERDATA, LVS_REPORT, LVS_SHAREIMAGELISTS, LVS_SHOWSELALWAYS,
-    LVS_SINGLESEL, LVSIL_SMALL, NMCUSTOMDRAW, NMHDR, NMLISTVIEW, NMLVCUSTOMDRAW, NMLVDISPINFOW,
-    NM_DBLCLK, NM_RCLICK, NM_SETFOCUS, WC_LISTVIEWW,
+    LVM_SETEXTENDEDLISTVIEWSTYLE, LVM_SETICONSPACING, LVM_SETIMAGELIST, LVM_SETITEMCOUNT,
+    LVM_SETITEMSTATE, LVM_SETVIEW, LVN_COLUMNCLICK, LVN_GETDISPINFOW, LVNI_FOCUSED, LVNI_SELECTED,
+    LVS_AUTOARRANGE, LVS_EX_DOUBLEBUFFER, LVS_EX_FULLROWSELECT, LVS_OWNERDATA, LVS_REPORT,
+    LVS_SHAREIMAGELISTS, LVS_SHOWSELALWAYS, LVS_SINGLESEL, LVSIL_NORMAL, LVSIL_SMALL,
+    LV_VIEW_DETAILS, LV_VIEW_ICON, LV_VIEW_LIST, NMCUSTOMDRAW, NMHDR, NMLISTVIEW, NMLVCUSTOMDRAW,
+    NMLVDISPINFOW, NM_DBLCLK, NM_RCLICK, NM_SETFOCUS, WC_LISTVIEWW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, VK_ADD, VK_BACK, VK_CONTROL, VK_DELETE,
@@ -78,8 +82,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 // Layout constants (in pixels)
-const TOP_BAR_H: i32 = 34;
-const PANE_DRIVE_H: i32 = 26;
+const TOP_BAR_H: i32 = 32;
+const PANE_DRIVE_H: i32 = 28;
 const TAB_BAR_H: i32 = 28;
 const ADDR_BAR_H: i32 = 28;
 const FILTER_BAR_H: i32 = 24;
@@ -122,6 +126,9 @@ const IDM_TAB_CLOSE: usize = 2102;
 const IDM_TAB_LOCK: usize = 2103;
 const IDM_TAB_CLOSE_OTHERS: usize = 2104;
 
+const IDM_VIEW_MODE_LIST: usize = 2210;
+const IDM_VIEW_MODE_DETAILS: usize = 2211;
+const IDM_VIEW_MODE_THUMBS: usize = 2212;
 const IDM_VIEW_TREE: usize = 2201;
 const IDM_VIEW_CALC_SIZE: usize = 2202;
 const IDM_VIEW_HIDDEN: usize = 2203;
@@ -179,8 +186,9 @@ const CLR_ACTIVE_GREEN_TXT: COLORREF = rgb(21, 128, 61);
 #[derive(Clone)]
 enum HitAction {
     Drive(Option<PaneSide>, char),
-    TopTreeToggle,
-    TopCalcSizeToggle,
+    PaneTreeToggle(Option<PaneSide>),
+    PaneCalcSizeToggle(Option<PaneSide>),
+    PaneViewMode(Option<PaneSide>, ViewMode),
     TabSelect(PaneSide, usize),
     TabClose(PaneSide, usize),
     TabNew(PaneSide),
@@ -206,6 +214,8 @@ struct PaneControls {
     tabs: Vec<TabState>,
     active_tab: usize,
     disk_space: Option<DiskSpaceInfo>,
+    thumbs: ThumbnailStore,
+    thumb_cancel: Arc<AtomicBool>,
     drive_bar_rect: RECT,
     tab_bar_rect: RECT,
     status_rect: RECT,
@@ -246,6 +256,7 @@ pub struct AppState {
     disp_buf: Vec<u16>,
     dir_size_queue: Arc<Mutex<Vec<DirSizeResult>>>,
     dir_size_cancel: Arc<AtomicBool>,
+    thumb_queue: Arc<Mutex<Vec<ThumbReadyItem>>>,
 }
 
 impl AppState {
@@ -350,15 +361,29 @@ impl AppState {
     }
 
     fn sync_menu_checks(&self) {
-        let tree_on = self.active_pane().cur_tab().tree_mode;
+        let cur_tab = self.active_pane().cur_tab();
+        let tree_on = cur_tab.tree_mode;
+        let calc_on = cur_tab.calc_dir_size;
+        let vmode = cur_tab.view_mode;
         let chk = |cond: bool| MF_BYCOMMAND | if cond { MF_CHECKED } else { MF_UNCHECKED };
         unsafe {
-            CheckMenuItem(self.hmenu, IDM_VIEW_TREE as u32, chk(tree_on));
             CheckMenuItem(
                 self.hmenu,
-                IDM_VIEW_CALC_SIZE as u32,
-                chk(self.settings.calc_dir_size),
+                IDM_VIEW_MODE_LIST as u32,
+                chk(vmode == ViewMode::List),
             );
+            CheckMenuItem(
+                self.hmenu,
+                IDM_VIEW_MODE_DETAILS as u32,
+                chk(vmode == ViewMode::Details),
+            );
+            CheckMenuItem(
+                self.hmenu,
+                IDM_VIEW_MODE_THUMBS as u32,
+                chk(vmode == ViewMode::Thumbnails),
+            );
+            CheckMenuItem(self.hmenu, IDM_VIEW_TREE as u32, chk(tree_on));
+            CheckMenuItem(self.hmenu, IDM_VIEW_CALC_SIZE as u32, chk(calc_on));
             CheckMenuItem(
                 self.hmenu,
                 IDM_VIEW_HIDDEN as u32,
@@ -419,6 +444,84 @@ impl AppState {
         self.save_current_session(true);
     }
 
+    /// Apply the active tab's `ViewMode` (Names-only multi-column, Details list, or Thumbnails grid)
+    /// to the pane's Win32 ListView control and kick off background thumbnail loading when needed.
+    fn apply_pane_view_mode(&mut self, side: PaneSide) {
+        let mode = self.pane(side).cur_tab().view_mode;
+        let lv = self.pane(side).list;
+        unsafe {
+            match mode {
+                ViewMode::List => {
+                    SendMessageW(lv, LVM_SETVIEW, LV_VIEW_LIST as WPARAM, 0);
+                }
+                ViewMode::Details => {
+                    SendMessageW(lv, LVM_SETVIEW, LV_VIEW_DETAILS as WPARAM, 0);
+                }
+                ViewMode::Thumbnails => {
+                    let iml = self.pane(side).thumbs.iml;
+                    if iml != 0 {
+                        SendMessageW(lv, LVM_SETIMAGELIST, LVSIL_NORMAL as WPARAM, iml as LPARAM);
+                    }
+                    SendMessageW(lv, LVM_SETVIEW, LV_VIEW_ICON as WPARAM, 0);
+                    let spacing = ((124isize) << 16) | 114isize;
+                    SendMessageW(lv, LVM_SETICONSPACING, 0, spacing as LPARAM);
+                }
+            }
+            InvalidateRect(lv, ptr::null(), 1);
+        }
+
+        if mode == ViewMode::Thumbnails {
+            self.trigger_thumbnails(side);
+        } else {
+            self.pane(side).thumb_cancel.store(true, Ordering::Relaxed);
+        }
+        self.sync_menu_checks();
+        self.invalidate_chrome();
+    }
+
+    fn set_pane_view_mode(&mut self, side: PaneSide, mode: ViewMode) {
+        self.pane_mut(side).cur_tab_mut().view_mode = mode;
+        self.apply_pane_view_mode(side);
+    }
+
+    fn trigger_thumbnails(&mut self, side: PaneSide) {
+        let pane = self.pane_mut(side);
+        pane.thumb_cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        pane.thumb_cancel = cancel.clone();
+        pane.thumbs.reset_for_directory();
+
+        let tab = pane.cur_tab();
+        if tab.zip_loc.is_some() {
+            return;
+        }
+        let tab_path = tab.path.clone();
+        let images: Vec<PathBuf> = tab
+            .visible_indices
+            .iter()
+            .filter_map(|&idx| {
+                let e = &tab.all_entries[idx];
+                if !e.is_dir && !e.is_parent && is_image_ext(e.ext_lower()) {
+                    Some(e.resolve_path(&tab_path))
+                } else {
+                    None
+                }
+            })
+            .take(500)
+            .collect();
+
+        if !images.is_empty() {
+            spawn_thumbnail_loader(
+                self.hwnd,
+                side,
+                tab_path,
+                images,
+                self.thumb_queue.clone(),
+                cancel,
+            );
+        }
+    }
+
     /// Load directory (flat, tree, or ZIP archive) for the active tab of `side`.
     fn load_pane_directory(
         &mut self,
@@ -427,7 +530,7 @@ impl AppState {
         expand_all_tree: bool,
     ) {
         let show_hidden = self.settings.show_hidden;
-        let calc_size = self.settings.calc_dir_size;
+        let calc_size = self.pane(side).cur_tab().calc_dir_size;
         let target_path = self.pane(side).cur_tab().path.clone();
         let zip_loc = self.pane(side).cur_tab().zip_loc.clone();
         let tree_mode = self.pane(side).cur_tab().tree_mode;
@@ -579,8 +682,7 @@ impl AppState {
             self.calc_all_dir_sizes(side);
         }
 
-        self.sync_menu_checks();
-        self.invalidate_chrome();
+        self.apply_pane_view_mode(side);
     }
 
     fn update_column_headers(&self, side: PaneSide) {
@@ -666,7 +768,7 @@ impl AppState {
                 self.pane_mut(side).cur_tab_mut().cursor_name = Some(n);
             }
         }
-        let is_tree = {
+        {
             let tab = self.pane_mut(side).cur_tab_mut();
             tab.zip_loc = None;
             tab.zip_index = None;
@@ -674,9 +776,9 @@ impl AppState {
             tab.filter.clear();
             tab.expanded_dirs.clear();
             tab.push_history(new_path);
-            tab.tree_mode
-        };
-        self.load_pane_directory(side, select_name, is_tree);
+        }
+        // In Tree View, do NOT pre-expand subdirectories on navigation.
+        self.load_pane_directory(side, select_name, false);
     }
 
     fn enter_zip_archive(&mut self, side: PaneSide, archive_path: PathBuf) {
@@ -684,7 +786,7 @@ impl AppState {
             .parent()
             .map(Path::to_path_buf)
             .unwrap_or_else(|| self.pane(side).cur_tab().path.clone());
-        let is_tree = {
+        {
             let tab = self.pane_mut(side).cur_tab_mut();
             tab.path = parent_dir;
             tab.zip_index = None;
@@ -694,22 +796,20 @@ impl AppState {
             });
             tab.filter.clear();
             tab.expanded_dirs.clear();
-            tab.tree_mode
-        };
-        self.load_pane_directory(side, None, is_tree);
+        }
+        self.load_pane_directory(side, None, false);
     }
 
     fn navigate_zip_inner(&mut self, side: PaneSide, new_inner: String, select_name: Option<&str>) {
-        let is_tree = {
+        {
             let tab = self.pane_mut(side).cur_tab_mut();
             if let Some(ref mut z) = tab.zip_loc {
                 z.inner = new_inner;
             }
             tab.filter.clear();
             tab.expanded_dirs.clear();
-            tab.tree_mode
-        };
-        self.load_pane_directory(side, select_name, is_tree);
+        }
+        self.load_pane_directory(side, select_name, false);
     }
 
     fn navigate_up(&mut self, side: PaneSide) {
@@ -748,7 +848,7 @@ impl AppState {
             self.navigate_up(side);
             return;
         }
-        let is_tree = {
+        {
             let tab = self.pane_mut(side).cur_tab_mut();
             if !tab.can_go_back() {
                 return;
@@ -757,16 +857,15 @@ impl AppState {
             tab.path = tab.history[tab.history_pos].clone();
             tab.filter.clear();
             tab.expanded_dirs.clear();
-            tab.tree_mode
-        };
-        self.load_pane_directory(side, None, is_tree);
+        }
+        self.load_pane_directory(side, None, false);
     }
 
     fn navigate_forward(&mut self, side: PaneSide) {
         if self.pane(side).cur_tab().zip_loc.is_some() {
             return;
         }
-        let is_tree = {
+        {
             let tab = self.pane_mut(side).cur_tab_mut();
             if !tab.can_go_forward() {
                 return;
@@ -775,19 +874,18 @@ impl AppState {
             tab.path = tab.history[tab.history_pos].clone();
             tab.filter.clear();
             tab.expanded_dirs.clear();
-            tab.tree_mode
-        };
-        self.load_pane_directory(side, None, is_tree);
+        }
+        self.load_pane_directory(side, None, false);
     }
 
     fn toggle_tree_mode(&mut self, side: PaneSide) {
-        let new_mode = {
+        {
             let tab = self.pane_mut(side).cur_tab_mut();
             tab.tree_mode = !tab.tree_mode;
             tab.expanded_dirs.clear();
-            tab.tree_mode
-        };
-        self.load_pane_directory(side, None, new_mode);
+        }
+        // Never pre-expand subdirectories when entering Tree View; users expand folders on demand!
+        self.load_pane_directory(side, None, false);
     }
 
     fn toggle_tree_node(&mut self, side: PaneSide, row: usize, force_expand: Option<bool>) {
@@ -817,30 +915,28 @@ impl AppState {
         self.load_pane_directory(side, Some(&target_key), false);
     }
 
-    fn toggle_calc_dir_size(&mut self) {
-        self.settings.calc_dir_size = !self.settings.calc_dir_size;
-        if self.settings.calc_dir_size {
-            self.dir_size_cancel = Arc::new(AtomicBool::new(false));
-            for side in [PaneSide::Left, PaneSide::Right] {
-                if self.pane(side).cur_tab().zip_loc.is_some() {
-                    self.load_pane_directory(side, None, false);
-                } else {
-                    self.calc_all_dir_sizes(side);
-                }
+    /// Toggle folder size calculation ONLY for the selected tab of `side`.
+    fn toggle_calc_dir_size(&mut self, side: PaneSide) {
+        let new_val = {
+            let tab = self.pane_mut(side).cur_tab_mut();
+            tab.calc_dir_size = !tab.calc_dir_size;
+            tab.calc_dir_size
+        };
+        if new_val {
+            if self.pane(side).cur_tab().zip_loc.is_some() {
+                self.load_pane_directory(side, None, false);
+            } else {
+                self.calc_all_dir_sizes(side);
             }
         } else {
-            self.dir_size_cancel.store(true, Ordering::Relaxed);
-            self.dir_size_cancel = Arc::new(AtomicBool::new(false));
-            for side in [PaneSide::Left, PaneSide::Right] {
-                let p = self.pane_mut(side);
-                for e in &mut p.cur_tab_mut().all_entries {
-                    if e.is_dir {
-                        e.dir_size = None;
-                    }
+            let p = self.pane_mut(side);
+            for e in &mut p.cur_tab_mut().all_entries {
+                if e.is_dir {
+                    e.dir_size = None;
                 }
-                unsafe {
-                    InvalidateRect(p.list, ptr::null(), 0);
-                }
+            }
+            unsafe {
+                InvalidateRect(p.list, ptr::null(), 0);
             }
         }
         self.save_current_session(true);
@@ -1060,9 +1156,14 @@ impl AppState {
     // --- Tab Management ---
 
     fn add_tab(&mut self, side: PaneSide, path: PathBuf, switch_to: bool) {
+        let default_calc = self.settings.calc_dir_size;
+        let cur_view = self.pane(side).cur_tab().view_mode;
         let new_idx = {
             let pane = self.pane_mut(side);
-            pane.tabs.push(TabState::new(path));
+            let mut t = TabState::new(path);
+            t.calc_dir_size = default_calc;
+            t.view_mode = cur_view;
+            pane.tabs.push(t);
             pane.tabs.len() - 1
         };
         if switch_to {
@@ -1110,8 +1211,7 @@ impl AppState {
                 .unwrap_or(0);
             self.set_list_cursor(side, row);
             self.pane_mut(side).disk_space = get_disk_space(&cur_path);
-            self.sync_menu_checks();
-            self.invalidate_chrome();
+            self.apply_pane_view_mode(side);
         }
     }
 
@@ -1549,28 +1649,23 @@ impl AppState {
             self.apply_hidden_change();
         }
         if calc_changed {
+            let active_side = self.active_side;
+            self.pane_mut(active_side).cur_tab_mut().calc_dir_size = self.settings.calc_dir_size;
             if self.settings.calc_dir_size {
-                self.dir_size_cancel = Arc::new(AtomicBool::new(false));
-                for side in [PaneSide::Left, PaneSide::Right] {
-                    if self.pane(side).cur_tab().zip_loc.is_some() {
-                        self.load_pane_directory(side, None, false);
-                    } else {
-                        self.calc_all_dir_sizes(side);
-                    }
+                if self.pane(active_side).cur_tab().zip_loc.is_some() {
+                    self.load_pane_directory(active_side, None, false);
+                } else {
+                    self.calc_all_dir_sizes(active_side);
                 }
             } else {
-                self.dir_size_cancel.store(true, Ordering::Relaxed);
-                self.dir_size_cancel = Arc::new(AtomicBool::new(false));
-                for side in [PaneSide::Left, PaneSide::Right] {
-                    let p = self.pane_mut(side);
-                    for e in &mut p.cur_tab_mut().all_entries {
-                        if e.is_dir {
-                            e.dir_size = None;
-                        }
+                let p = self.pane_mut(active_side);
+                for e in &mut p.cur_tab_mut().all_entries {
+                    if e.is_dir {
+                        e.dir_size = None;
                     }
-                    unsafe {
-                        InvalidateRect(p.list, ptr::null(), 0);
-                    }
+                }
+                unsafe {
+                    InvalidateRect(p.list, ptr::null(), 0);
                 }
             }
         }
@@ -1961,14 +2056,14 @@ impl AppState {
         let w = (rc.right - rc.left).max(400);
         let h = (rc.bottom - rc.top).max(300);
 
-        let body_top = TOP_BAR_H;
+        let both_drives = self.settings.drive_bar_mode == DriveBarMode::Both;
+        let body_top = if both_drives { 0 } else { TOP_BAR_H };
         let body_bottom = h - FKEY_BAR_H;
         let left_w = (((w - SPLITTER_W) as f32) * self.split_ratio)
             .round()
             .clamp(220.0, (w - SPLITTER_W - 220).max(220) as f32) as i32;
         let right_x = left_w + SPLITTER_W;
         let right_w = (w - right_x).max(200);
-        let both_drives = self.settings.drive_bar_mode == DriveBarMode::Both;
 
         self.splitter_rect = RECT {
             left: left_w,
@@ -2020,7 +2115,9 @@ impl AppState {
             FillRect(mem_dc, &rc, bg_brush);
             DeleteObject(bg_brush as _);
 
-            self.draw_top_bar(mem_dc, w);
+            if self.settings.drive_bar_mode == DriveBarMode::Single {
+                self.draw_top_bar(mem_dc, w);
+            }
             self.draw_pane_chrome(mem_dc, PaneSide::Left);
             self.draw_pane_chrome(mem_dc, PaneSide::Right);
 
@@ -2138,72 +2235,77 @@ impl AppState {
             }
         }
 
-        // Only Tree View & Calc Size toggle buttons remain on the toolbar;
-        // Bookmarks, Search, Hidden, Swap, Sync, Settings live in the menu bar.
-        let tree_on = self.active_pane().cur_tab().tree_mode;
-        let calc_on = self.settings.calc_dir_size;
+        // Tree View, Calc Size & View Mode buttons (for active pane's selected tab in Single mode)
+        let active_tab = self.active_pane().cur_tab();
+        let tree_on = active_tab.tree_mode;
+        let calc_on = active_tab.calc_dir_size;
+        let vmode = active_tab.view_mode;
 
         let tree_rc = RECT {
             left: x + 4,
-            top: 5,
-            right: x + 88,
-            bottom: TOP_BAR_H - 5,
+            top: 4,
+            right: x + 64,
+            bottom: TOP_BAR_H - 4,
         };
         unsafe {
             self.draw_pill_button(
                 hdc,
                 tree_rc,
-                if tree_on {
-                    s.btn_tree_on
-                } else {
-                    s.btn_tree_off
-                },
-                if tree_on {
-                    CLR_ACTIVE_BTN_BG
-                } else {
-                    CLR_TAB_ACTIVE
-                },
-                if tree_on {
-                    CLR_ACCENT_ACTIVE
-                } else {
-                    CLR_TEXT_DARK
-                },
+                if tree_on { s.btn_tree_on } else { s.btn_tree_off },
+                if tree_on { CLR_ACTIVE_BTN_BG } else { CLR_TAB_ACTIVE },
+                if tree_on { CLR_ACCENT_ACTIVE } else { CLR_TEXT_DARK },
                 tree_on,
-                HitAction::TopTreeToggle,
+                HitAction::PaneTreeToggle(None),
             );
         }
-        x += 92;
+        x += 68;
 
         let calc_rc = RECT {
             left: x,
-            top: 5,
-            right: x + 86,
-            bottom: TOP_BAR_H - 5,
+            top: 4,
+            right: x + 60,
+            bottom: TOP_BAR_H - 4,
         };
         unsafe {
             self.draw_pill_button(
                 hdc,
                 calc_rc,
-                if calc_on {
-                    s.btn_calc_on
-                } else {
-                    s.btn_calc_off
-                },
-                if calc_on {
-                    CLR_ACTIVE_GREEN_BG
-                } else {
-                    CLR_TAB_ACTIVE
-                },
-                if calc_on {
-                    CLR_ACTIVE_GREEN_TXT
-                } else {
-                    CLR_TEXT_DARK
-                },
+                if calc_on { s.btn_calc_on } else { s.btn_calc_off },
+                if calc_on { CLR_ACTIVE_GREEN_BG } else { CLR_TAB_ACTIVE },
+                if calc_on { CLR_ACTIVE_GREEN_TXT } else { CLR_TEXT_DARK },
                 calc_on,
-                HitAction::TopCalcSizeToggle,
+                HitAction::PaneCalcSizeToggle(None),
             );
         }
-        x += 92;
+        x += 66;
+
+        let view_btns = [
+            (s.btn_view_list, ViewMode::List, 44),
+            (s.btn_view_details, ViewMode::Details, 44),
+            (s.btn_view_thumbs, ViewMode::Thumbnails, 50),
+        ];
+        for (lbl, mode, bw) in view_btns {
+            let vrc = RECT {
+                left: x,
+                top: 4,
+                right: x + bw,
+                bottom: TOP_BAR_H - 4,
+            };
+            let sel = vmode == mode;
+            unsafe {
+                self.draw_pill_button(
+                    hdc,
+                    vrc,
+                    lbl,
+                    if sel { CLR_ACTIVE_BTN_BG } else { CLR_TAB_ACTIVE },
+                    if sel { CLR_ACCENT_ACTIVE } else { CLR_TEXT_DARK },
+                    sel,
+                    HitAction::PaneViewMode(None, mode),
+                );
+            }
+            x += bw + 2;
+        }
+        x += 6;
 
         // Disk space info in remaining space (when Single drive bar mode)
         if self.settings.drive_bar_mode == DriveBarMode::Single && w - x > 90 {
@@ -2268,6 +2370,8 @@ impl AppState {
             pane_path,
             pane_disk,
             in_tree,
+            calc_on,
+            vmode,
             in_zip,
         ) = {
             let p = self.pane(side);
@@ -2276,8 +2380,9 @@ impl AppState {
                 .iter()
                 .map(|t| (t.display_title(), t.locked))
                 .collect();
-            let st = p.cur_tab().stats();
-            let fa = !p.cur_tab().filter.trim().is_empty();
+            let cur = p.cur_tab();
+            let st = cur.stats();
+            let fa = !cur.filter.trim().is_empty();
             (
                 p.drive_bar_rect,
                 p.tab_bar_rect,
@@ -2287,20 +2392,88 @@ impl AppState {
                 titles,
                 st,
                 fa,
-                p.cur_tab().path.to_string_lossy().to_string(),
+                cur.path.to_string_lossy().to_string(),
                 p.disk_space.clone(),
-                p.cur_tab().tree_mode,
-                p.cur_tab().zip_loc.is_some(),
+                cur.tree_mode,
+                cur.calc_dir_size,
+                cur.view_mode,
+                cur.zip_loc.is_some(),
             )
         };
 
-        // --- Per-Pane Drive Bar (when DriveBarMode::Both) ---
+        // --- Per-Pane Drive + Selected-Tab Controls Bar (placed right under the Tab Strip!) ---
         if self.settings.drive_bar_mode == DriveBarMode::Both {
-            let db_bg = unsafe { CreateSolidBrush(CLR_BG_TOOLBAR) };
+            let db_bg = unsafe { CreateSolidBrush(CLR_TAB_ACTIVE) };
             unsafe {
                 FillRect(hdc, &drive_bar_rc, db_bg);
                 DeleteObject(db_bg as _);
             }
+
+            // Right-aligned selected-tab controls: [Names][List][Thumb] | [Tree][Size]
+            let mut rx = drive_bar_rc.right - 4;
+            let right_btns: [(&str, i32, bool, bool, HitAction); 5] = [
+                (
+                    s.btn_view_thumbs,
+                    48,
+                    vmode == ViewMode::Thumbnails,
+                    false,
+                    HitAction::PaneViewMode(Some(side), ViewMode::Thumbnails),
+                ),
+                (
+                    s.btn_view_details,
+                    40,
+                    vmode == ViewMode::Details,
+                    false,
+                    HitAction::PaneViewMode(Some(side), ViewMode::Details),
+                ),
+                (
+                    s.btn_view_list,
+                    40,
+                    vmode == ViewMode::List,
+                    false,
+                    HitAction::PaneViewMode(Some(side), ViewMode::List),
+                ),
+                (
+                    if calc_on { s.btn_calc_on } else { s.btn_calc_off },
+                    54,
+                    calc_on,
+                    true,
+                    HitAction::PaneCalcSizeToggle(Some(side)),
+                ),
+                (
+                    if in_tree { s.btn_tree_on } else { s.btn_tree_off },
+                    54,
+                    in_tree,
+                    false,
+                    HitAction::PaneTreeToggle(Some(side)),
+                ),
+            ];
+            for (lbl, bw, active, is_green, action) in right_btns {
+                if rx - bw < drive_bar_rc.left + 80 {
+                    break;
+                }
+                let brc = RECT {
+                    left: rx - bw,
+                    top: drive_bar_rc.top + 3,
+                    right: rx,
+                    bottom: drive_bar_rc.bottom - 3,
+                };
+                let (bg_c, txt_c) = if active {
+                    if is_green {
+                        (CLR_ACTIVE_GREEN_BG, CLR_ACTIVE_GREEN_TXT)
+                    } else {
+                        (CLR_ACTIVE_BTN_BG, CLR_ACCENT_ACTIVE)
+                    }
+                } else {
+                    (CLR_BG_TOOLBAR, CLR_TEXT_DARK)
+                };
+                unsafe {
+                    self.draw_pill_button(hdc, brc, lbl, bg_c, txt_c, active, action);
+                }
+                rx -= bw + 3;
+            }
+
+            // Left-aligned drive buttons for this pane's selected tab
             let cur_drive = pane_path
                 .chars()
                 .next()
@@ -2309,13 +2482,13 @@ impl AppState {
             let mut dx = drive_bar_rc.left + 4;
             let drives_clone = self.drives.clone();
             for d in drives_clone {
-                if dx + 32 > drive_bar_rc.right - 4 {
+                if dx + 30 > rx - 4 {
                     break;
                 }
                 let drc = RECT {
                     left: dx,
                     top: drive_bar_rc.top + 3,
-                    right: dx + 30,
+                    right: dx + 28,
                     bottom: drive_bar_rc.bottom - 3,
                 };
                 let is_cur = d.letter == cur_drive;
@@ -2324,7 +2497,7 @@ impl AppState {
                         hdc,
                         drc,
                         &format!("{}:", d.letter),
-                        if is_cur { accent } else { CLR_TAB_ACTIVE },
+                        if is_cur { accent } else { CLR_BG_TOOLBAR },
                         if is_cur {
                             rgb(255, 255, 255)
                         } else {
@@ -2334,9 +2507,9 @@ impl AppState {
                         HitAction::Drive(Some(side), d.letter),
                     );
                 }
-                dx += 33;
+                dx += 31;
             }
-            if drive_bar_rc.right - dx > 70 {
+            if rx - dx > 60 {
                 if let Some(ds) = pane_disk {
                     let info = format!(
                         "{} {} / {}",
@@ -2345,9 +2518,9 @@ impl AppState {
                         format_size(ds.total_bytes)
                     );
                     let mut irc = RECT {
-                        left: dx + 6,
+                        left: dx + 4,
                         top: drive_bar_rc.top,
-                        right: drive_bar_rc.right - 6,
+                        right: rx - 4,
                         bottom: drive_bar_rc.bottom,
                     };
                     let mut iw = to_wide(&info);
@@ -2770,6 +2943,25 @@ fn build_main_menu(bookmarks: &[Bookmark]) -> HMENU {
         AppendMenuW(menu, MF_POPUP, m_tab as usize, to_wide(s.menu_tab).as_ptr());
 
         let m_view = CreatePopupMenu();
+        AppendMenuW(
+            m_view,
+            MF_STRING,
+            IDM_VIEW_MODE_LIST,
+            to_wide(s.mi_view_mode_list).as_ptr(),
+        );
+        AppendMenuW(
+            m_view,
+            MF_STRING,
+            IDM_VIEW_MODE_DETAILS,
+            to_wide(s.mi_view_mode_details).as_ptr(),
+        );
+        AppendMenuW(
+            m_view,
+            MF_STRING,
+            IDM_VIEW_MODE_THUMBS,
+            to_wide(s.mi_view_mode_thumbs).as_ptr(),
+        );
+        AppendMenuW(m_view, MF_SEPARATOR, 0, ptr::null());
         AppendMenuW(m_view, MF_STRING, IDM_VIEW_TREE, to_wide(s.mi_view_tree).as_ptr());
         AppendMenuW(m_view, MF_STRING, IDM_VIEW_CALC_SIZE, to_wide(s.mi_view_calc_size).as_ptr());
         AppendMenuW(m_view, MF_SEPARATOR, 0, ptr::null());
@@ -2846,25 +3038,26 @@ fn layout_pane(p: &mut PaneControls, x: i32, y: i32, w: i32, h: i32, show_pane_d
         right: x + w,
         bottom: y + h,
     };
-    let drive_h = if show_pane_drive_bar { PANE_DRIVE_H } else { 0 };
-    p.drive_bar_rect = RECT {
+    // Tab bar at the very top of each pane; selected tab's drive/size/tree/view bar sits right beneath it!
+    p.tab_bar_rect = RECT {
         left: x,
         top: y,
         right: x + w,
-        bottom: y + drive_h,
+        bottom: y + TAB_BAR_H,
     };
-    let tab_top = y + drive_h;
-    p.tab_bar_rect = RECT {
+    let drive_top = y + TAB_BAR_H + 2;
+    let drive_h = if show_pane_drive_bar { PANE_DRIVE_H } else { 0 };
+    p.drive_bar_rect = RECT {
         left: x,
-        top: tab_top,
+        top: drive_top,
         right: x + w,
-        bottom: tab_top + TAB_BAR_H,
+        bottom: drive_top + drive_h,
     };
-    let addr_y = tab_top + TAB_BAR_H + 3;
+    let addr_y = drive_top + drive_h + 2;
     let btn_w = 26;
     let addr_h = ADDR_BAR_H - 4;
     let nav_total = btn_w * 4 + 4;
-    let list_y = tab_top + TAB_BAR_H + ADDR_BAR_H + 2;
+    let list_y = addr_y + ADDR_BAR_H - 1;
     let status_y = y + h - STATUS_BAR_H;
     let filter_y = status_y - FILTER_BAR_H;
     let list_h = (filter_y - list_y - 2).max(40);
@@ -3044,7 +3237,8 @@ fn create_pane_controls(
                 | LVS_OWNERDATA
                 | LVS_SHOWSELALWAYS
                 | LVS_SINGLESEL
-                | LVS_SHAREIMAGELISTS,
+                | LVS_SHAREIMAGELISTS
+                | LVS_AUTOARRANGE,
             0,
             0,
             400,
@@ -3067,6 +3261,15 @@ fn create_pane_controls(
                 LVM_SETIMAGELIST,
                 LVSIL_SMALL as WPARAM,
                 icons.small_image_list as LPARAM,
+            );
+        }
+        let thumbs = ThumbnailStore::new();
+        if thumbs.iml != 0 {
+            SendMessageW(
+                list,
+                LVM_SETIMAGELIST,
+                LVSIL_NORMAL as WPARAM,
+                thumbs.iml as LPARAM,
             );
         }
 
@@ -3107,6 +3310,8 @@ fn create_pane_controls(
             tabs,
             active_tab,
             disk_space: None,
+            thumbs,
+            thumb_cancel: Arc::new(AtomicBool::new(false)),
             drive_bar_rect: std::mem::zeroed(),
             tab_bar_rect: std::mem::zeroed(),
             status_rect: std::mem::zeroed(),
@@ -3304,6 +3509,7 @@ pub fn run_app() {
         disp_buf: Vec::with_capacity(512),
         dir_size_queue: Arc::new(Mutex::new(Vec::new())),
         dir_size_cancel: Arc::new(AtomicBool::new(false)),
+        thumb_queue: Arc::new(Mutex::new(Vec::new())),
     });
 
     state.layout_controls();
@@ -3313,15 +3519,17 @@ pub fn run_app() {
             let p = state.pane_mut(side);
             let addr_w = to_wide(&p.cur_tab().display_address());
             let cnt = p.cur_tab().visible_len();
+            let calc_tab = p.cur_tab().calc_dir_size;
             unsafe {
                 SetWindowTextW(p.addr, addr_w.as_ptr());
                 SendMessageW(p.list, LVM_SETITEMCOUNT, cnt, 0);
             }
             state.update_column_headers(side);
             state.set_list_cursor(side, 0);
-            if state.settings.calc_dir_size {
+            if calc_tab {
                 state.calc_all_dir_sizes(side);
             }
+            state.apply_pane_view_mode(side);
         } else {
             state.load_pane_directory(side, None, false);
         }
@@ -3500,6 +3708,18 @@ fn handle_global_key(st: &mut AppState, target_hwnd: HWND, vk: u16) -> bool {
         match vk {
             VK_TAB => {
                 st.cycle_tab(side, if shift { -1 } else { 1 });
+                return true;
+            }
+            0x31 /* 1 */ => {
+                st.set_pane_view_mode(side, ViewMode::List);
+                return true;
+            }
+            0x32 /* 2 */ => {
+                st.set_pane_view_mode(side, ViewMode::Details);
+                return true;
+            }
+            0x33 /* 3 */ => {
+                st.set_pane_view_mode(side, ViewMode::Thumbnails);
                 return true;
             }
             0x54 /* T */ => {
@@ -3737,12 +3957,20 @@ unsafe extern "system" fn main_wnd_proc(
                         st.set_active_side(side, true);
                         st.navigate(side, PathBuf::from(format!(r"{}:\", letter)), None);
                     }
-                    HitAction::TopTreeToggle => {
-                        let side = st.active_side;
+                    HitAction::PaneTreeToggle(target_side) => {
+                        let side = target_side.unwrap_or(st.active_side);
+                        st.set_active_side(side, true);
                         st.toggle_tree_mode(side);
                     }
-                    HitAction::TopCalcSizeToggle => {
-                        st.toggle_calc_dir_size();
+                    HitAction::PaneCalcSizeToggle(target_side) => {
+                        let side = target_side.unwrap_or(st.active_side);
+                        st.set_active_side(side, true);
+                        st.toggle_calc_dir_size(side);
+                    }
+                    HitAction::PaneViewMode(target_side, mode) => {
+                        let side = target_side.unwrap_or(st.active_side);
+                        st.set_active_side(side, true);
+                        st.set_pane_view_mode(side, mode);
                     }
                     HitAction::TabClose(side, idx) => {
                         st.set_active_side(side, true);
@@ -3919,11 +4147,26 @@ unsafe extern "system" fn main_wnd_proc(
                     st.close_other_tabs(side, idx);
                 }
 
+                IDM_VIEW_MODE_LIST => {
+                    let side = st.active_side;
+                    st.set_pane_view_mode(side, ViewMode::List);
+                }
+                IDM_VIEW_MODE_DETAILS => {
+                    let side = st.active_side;
+                    st.set_pane_view_mode(side, ViewMode::Details);
+                }
+                IDM_VIEW_MODE_THUMBS => {
+                    let side = st.active_side;
+                    st.set_pane_view_mode(side, ViewMode::Thumbnails);
+                }
                 IDM_VIEW_TREE => {
                     let side = st.active_side;
                     st.toggle_tree_mode(side);
                 }
-                IDM_VIEW_CALC_SIZE => st.toggle_calc_dir_size(),
+                IDM_VIEW_CALC_SIZE => {
+                    let side = st.active_side;
+                    st.toggle_calc_dir_size(side);
+                }
                 IDM_VIEW_HIDDEN => st.toggle_hidden(),
                 IDM_VIEW_SWAP => st.swap_panes(),
                 IDM_VIEW_SYNC => st.sync_opposite_to_active(),
@@ -4141,14 +4384,19 @@ unsafe extern "system" fn main_wnd_proc(
 
                         let icon_needed = (mask & LVIF_IMAGE) != 0 && sub == 0;
                         let text_needed = (mask & LVIF_TEXT) != 0;
-                        let in_tree = st.pane(side).cur_tab().tree_mode;
+                        let (in_tree, vmode) = {
+                            let t = st.pane(side).cur_tab();
+                            (t.tree_mode, t.view_mode)
+                        };
 
                         // Zero-allocation cell rendering using reusable `disp_str` and `disp_buf`!
                         let icon_resolve: Option<(bool, i32)> = {
                             let pane = match side {
-                                PaneSide::Left => &st.left,
-                                PaneSide::Right => &st.right,
+                                PaneSide::Left => &mut st.left,
+                                PaneSide::Right => &mut st.right,
                             };
+                            let tab_root = pane.cur_tab().path.clone();
+                            let is_zip = pane.cur_tab().zip_loc.is_some();
                             if let Some(e) = pane.cur_tab().visible_entry(row) {
                                 if text_needed {
                                     st.disp_str.clear();
@@ -4156,7 +4404,7 @@ unsafe extern "system" fn main_wnd_proc(
                                         0 => {
                                             if e.is_parent {
                                                 st.disp_str.push_str("[..]");
-                                            } else if in_tree {
+                                            } else if in_tree && vmode != ViewMode::Thumbnails {
                                                 for _ in 0..e.depth {
                                                     st.disp_str.push_str("   ");
                                                 }
@@ -4169,9 +4417,13 @@ unsafe extern "system" fn main_wnd_proc(
                                                     st.disp_str.push_str(&e.name);
                                                 } else {
                                                     st.disp_str.push_str("   ");
-                                                    st.disp_str.push_str(e.stem());
+                                                    if vmode == ViewMode::Details {
+                                                        st.disp_str.push_str(e.stem());
+                                                    } else {
+                                                        st.disp_str.push_str(&e.name);
+                                                    }
                                                 }
-                                            } else if e.is_dir {
+                                            } else if e.is_dir || vmode != ViewMode::Details {
                                                 st.disp_str.push_str(&e.name);
                                             } else {
                                                 st.disp_str.push_str(e.stem());
@@ -4203,7 +4455,21 @@ unsafe extern "system" fn main_wnd_proc(
                                 }
 
                                 if icon_needed {
-                                    if e.icon_index >= 0 {
+                                    if vmode == ViewMode::Thumbnails {
+                                        let is_dir = e.is_dir;
+                                        let ext_l = e.ext_lower().to_string();
+                                        let full_opt = if !is_dir && !is_zip && is_image_ext(&ext_l) {
+                                            Some(e.resolve_path(&tab_root))
+                                        } else {
+                                            None
+                                        };
+                                        disp.item.iImage = pane.thumbs.index_for(
+                                            is_dir,
+                                            &ext_l,
+                                            full_opt.as_deref(),
+                                        );
+                                        None
+                                    } else if e.icon_index >= 0 {
                                         disp.item.iImage = e.icon_index;
                                         None
                                     } else {
@@ -4233,12 +4499,14 @@ unsafe extern "system" fn main_wnd_proc(
                             CDDS_PREPAINT => return CDRF_NOTIFYITEMDRAW as LRESULT,
                             CDDS_ITEMPREPAINT => {
                                 let row = nmcd.dwItemSpec;
-                                if let Some(e) = st.pane(side).cur_tab().visible_entry(row) {
+                                let tab = st.pane(side).cur_tab();
+                                let vmode = tab.view_mode;
+                                if let Some(e) = tab.visible_entry(row) {
                                     if e.marked {
                                         cd.clrText = CLR_TEXT_MARKED;
                                         cd.clrTextBk = CLR_BG_MARKED;
                                     } else {
-                                        cd.clrTextBk = if row % 2 == 1 {
+                                        cd.clrTextBk = if vmode == ViewMode::Details && row % 2 == 1 {
                                             CLR_BG_ROW_ALT
                                         } else {
                                             CLR_BG_ROW_NORM
@@ -4260,6 +4528,34 @@ unsafe extern "system" fn main_wnd_proc(
                     _ => {}
                 }
             }
+        }
+        WM_APP_THUMB_READY => {
+            let drained: Vec<ThumbReadyItem> = st
+                .thumb_queue
+                .lock()
+                .map(|mut q| q.drain(..).collect())
+                .unwrap_or_default();
+            for item in drained {
+                let hbmp = item.hbmp_raw as windows_sys::Win32::Graphics::Gdi::HBITMAP;
+                let pane = st.pane_mut(item.side);
+                let tab = pane.cur_tab();
+                if tab.path == item.tab_path && tab.view_mode == ViewMode::Thumbnails {
+                    pane.thumbs.register_rendered(item.file_path.clone(), hbmp);
+                    let tab_root = pane.cur_tab().path.clone();
+                    if let Some(row) = pane.cur_tab().visible_indices.iter().position(|&idx| {
+                        pane.cur_tab().all_entries[idx].matches_path(&tab_root, &item.file_path)
+                    }) {
+                        unsafe {
+                            SendMessageW(pane.list, LVM_REDRAWITEMS, row, row as LPARAM);
+                        }
+                    }
+                } else {
+                    unsafe {
+                        DeleteObject(hbmp as _);
+                    }
+                }
+            }
+            return 0;
         }
         WM_APP_DIR_SIZE_RESULT => {
             let drained: Vec<DirSizeResult> = st
@@ -4319,6 +4615,8 @@ unsafe extern "system" fn main_wnd_proc(
         }
         WM_CLOSE => {
             st.dir_size_cancel.store(true, Ordering::Relaxed);
+            st.left.thumb_cancel.store(true, Ordering::Relaxed);
+            st.right.thumb_cancel.store(true, Ordering::Relaxed);
             st.save_current_session(false);
             unsafe {
                 DestroyWindow(hwnd);

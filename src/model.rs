@@ -223,6 +223,40 @@ impl SortColumn {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMode {
+    /// Names only in multi-column cells (`LV_VIEW_LIST`).
+    List,
+    /// Detailed 5-column list (`LV_VIEW_DETAILS`, default).
+    Details,
+    /// Image thumbnails + large icon grid (`LV_VIEW_ICON`).
+    Thumbnails,
+}
+
+impl Default for ViewMode {
+    fn default() -> Self {
+        Self::Details
+    }
+}
+
+impl ViewMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ViewMode::List => "list",
+            ViewMode::Details => "details",
+            ViewMode::Thumbnails => "thumbnails",
+        }
+    }
+
+    pub fn from_str(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "list" | "brief" | "names" => ViewMode::List,
+            "thumbnails" | "thumb" | "icons" => ViewMode::Thumbnails,
+            _ => ViewMode::Details,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DriveBarMode {
     Single,
     Both,
@@ -296,7 +330,7 @@ impl Default for UserSettings {
     fn default() -> Self {
         Self {
             language: LanguagePref::Auto,
-            drive_bar_mode: DriveBarMode::Single,
+            drive_bar_mode: DriveBarMode::Both,
             context_menu_mode: ContextMenuMode::App,
             show_hidden: false,
             save_session_on_exit: true,
@@ -314,6 +348,8 @@ pub struct TabConfig {
     pub custom_title: Option<String>,
     pub sort_col: SortColumn,
     pub sort_asc: bool,
+    pub view_mode: ViewMode,
+    pub calc_dir_size: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -324,6 +360,8 @@ pub struct TabState {
     pub custom_title: Option<String>,
     pub sort_col: SortColumn,
     pub sort_asc: bool,
+    pub view_mode: ViewMode,
+    pub calc_dir_size: bool,
     pub filter: String,
     pub history: Vec<PathBuf>,
     pub history_pos: usize,
@@ -348,6 +386,8 @@ impl TabState {
             custom_title: None,
             sort_col: SortColumn::Name,
             sort_asc: true,
+            view_mode: ViewMode::Details,
+            calc_dir_size: false,
             filter: String::new(),
             history,
             history_pos: 0,
@@ -373,6 +413,8 @@ impl TabState {
         t.custom_title = cfg.custom_title.clone();
         t.sort_col = cfg.sort_col;
         t.sort_asc = cfg.sort_asc;
+        t.view_mode = cfg.view_mode;
+        t.calc_dir_size = cfg.calc_dir_size;
         t
     }
 
@@ -387,6 +429,8 @@ impl TabState {
             custom_title: self.custom_title.clone(),
             sort_col: self.sort_col,
             sort_asc: self.sort_asc,
+            view_mode: self.view_mode,
+            calc_dir_size: self.calc_dir_size,
         }
     }
 
@@ -633,6 +677,8 @@ impl Default for AppSession {
                 custom_title: None,
                 sort_col: SortColumn::Name,
                 sort_asc: true,
+                view_mode: ViewMode::Details,
+                calc_dir_size: false,
             }],
             left_active: 0,
             right_tabs: vec![TabConfig {
@@ -642,6 +688,8 @@ impl Default for AppSession {
                 custom_title: None,
                 sort_col: SortColumn::Name,
                 sort_asc: true,
+                view_mode: ViewMode::Details,
+                calc_dir_size: false,
             }],
             right_active: 0,
             active_side_right: false,

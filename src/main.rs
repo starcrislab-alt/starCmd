@@ -7,6 +7,7 @@ mod i18n;
 mod icons;
 mod model;
 mod shell_menu;
+mod thumb;
 mod ui;
 mod win_util;
 mod worker;

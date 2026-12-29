@@ -40,9 +40,9 @@ Download the standalone `starCmd.exe` binary and run it immediately — no insta
 | **Latest Build** | **[Direct Download `starCmd.exe` (Latest Release)](https://github.com/starcrislab-alt/starCmd/releases/latest/download/starCmd.exe)** |
 | **Releases Page** | [GitHub Releases (`v0.1.0`)](https://github.com/starcrislab-alt/starCmd/releases/latest) |
 | **Supported OS** | Windows 10 / 11 (64-bit, `x86_64`) |
-| **Distribution / Size** | Single portable executable (`~1.00 MB` / `1,050,624 bytes`) |
+| **Distribution / Size** | Single portable executable (`~1.03 MB` / `1,076,224 bytes`) |
 | **Runtime Requirements** | None (no extra DLLs, WebView2, .NET, or VC++ Redistributable required) |
-| **SHA-256 (`v0.1.0`)** | `fb9bf17b1c144e28498733111967854a736b4bd002eb841b8aeca230f34ecbeb` |
+| **SHA-256 (`v0.1.0`)** | `031cf3777ec89239e5825a8acb7e086b3634fc3f217174c0345524ffcb94f9f6` |
 
 > **Notes**
 > - **Instant Launch & Portable Config**: Place `starCmd.exe` in any folder and double-click to launch. All settings, tabs, window geometry, and bookmarks are automatically saved to `starCmd.ini` in the same folder.
@@ -66,17 +66,21 @@ With **no Electron, no WebView2, no Qt/GTK, and no external DLLs**, it launches 
   - Open (`Ctrl+T` / `+` / double-click empty tab bar), close (`Ctrl+W` / `×` / middle-click), cycle (`Ctrl+Tab` / `Ctrl+Shift+Tab`), duplicate, rename, and close other tabs
   - **Tab Locking (Lock)**: Lock important workspace tabs to prevent accidental closing and double-click a locked tab (or use the context menu) to jump straight back to its root folder
   - **Lazy Tab Loading**: Only the active left and right tabs are scanned at startup for sub-20 ms launch times; background tabs load on demand
-- **Flexible Drive Bar Modes**:
-  - **Single Mode**: Shared drive bar in the top toolbar with active drive volume & free-space display
-  - **Both Mode**: Dedicated independent drive bars and free-space readouts above both the left and right panes
+- **3 File List View Modes (`Ctrl+1` / `Ctrl+2` / `Ctrl+3` or per-pane buttons)**:
+  - **Names Only (`Ctrl+1`)**: Compact multi-column cell view (`LV_VIEW_LIST`) showing filenames & icons side-by-side
+  - **Details List (`Ctrl+2`, Default)**: Full 5-column report view (`Name`, `Ext`, `Size`, `Modified`, `Attr`)
+  - **Thumbnails (`Ctrl+3`)**: High-quality 96×96 image preview grid (PNG, JPG, BMP, GIF, ICO, TIFF via native GDI+, loaded in parallel in the background) + large system icons for folders & non-image files
+- **Per-Pane Drive & Selected-Tab Controls (Default: Both Panes)**:
+  - Both left and right panes display their own drive bar, free-space readout, Tree View, Calc Size, and View Mode controls right beneath the tab strip, scoped independently to each pane's **currently selected tab**
 
 ### Tree View & Selective Subdirectory Size Calculation
-- **Hierarchical Tree View (`Tree View` toggle)**:
-  - Expands subdirectories hierarchically inside the virtual list view (`▾` / `▸` with clean indentation) while preserving all columns (`Name`, `Ext`, `Size`, `Modified`, `Attr`) and every file operation (`F3`–`F8`, marking, context menus)
-  - Expand or collapse individual folders with `Enter`, double-click, `→`, or `←`
-- **On-Demand Folder Size Calculation (`Calc Size` toggle)**:
-  - **OFF (Default)**: Displays `<DIR>` immediately with zero extra disk traversal so tree expansion stays instantaneous
-  - **ON**: Automatically computes sizes for all displayed folders — including expanded subdirectories in Tree View — in parallel using `rayon` and updates the `Size` column in real time
+- **On-Demand Hierarchical Tree View (`Tree View` toggle)**:
+  - Switches the selected tab to tree mode with all subfolders **initially collapsed** (`▸`) for instant 0 ms display — subfolders are never pre-expanded automatically
+  - Expand or collapse only the folders you want with `Enter`, double-click, `→`, or `←`, while keeping every column and file operation (`F3`–`F8`) intact
+- **Per-Tab Folder Size Calculation (`Calc Size` toggle)**:
+  - Scoped independently to the **selected tab** (toggling in one tab does not affect other tabs or the opposite pane)
+  - **OFF (Default)**: Displays `<DIR>` immediately with zero extra disk traversal
+  - **ON**: Computes sizes for visible folders (including expanded subfolders in Tree View) in parallel using `rayon` and updates the `Size` column in real time
 
 ### High-Speed Engine & Built-In Tools
 - **Native Win32 Directory Enumeration**: Uses `FindFirstFileExW` with `FindExInfoBasic` (skips legacy 8.3 short names) and `FIND_FIRST_EX_LARGE_FETCH`, plus `\\?\` extended-length path support
@@ -131,7 +135,7 @@ With **no Electron, no WebView2, no Qt/GTK, and no external DLLs**, it launches 
 | --- | --- |
 | **File (`&F`)** | View File (`F3`), Edit (`F4`), Copy / Extract (`F5`), Move (`F6`), Rename (`Shift+F6`), New Folder (`F7`), Delete to Recycle Bin (`F8`), Permanent Delete (`Shift+F8`), Parallel Subfolder Search (`Alt+F7`), Exit (`Alt+F4`) |
 | **Tabs (`&T`)** | New Tab (`Ctrl+T`), Close Current Tab (`Ctrl+W`), Lock / Unlock Current Tab, Close Other Tabs |
-| **View (`&V`)** | Tree View (Expand Subfolders), Calculate Folder Sizes (incl. Tree Subfolders), Show Hidden & System Files (`Ctrl+H`), Swap Left / Right Panes (`Ctrl+U`), Sync Opposite Pane to Current Path, Refresh (`F2`) |
+| **View (`&V`)** | Names Only (`Ctrl+1`), Details List (`Ctrl+2`), Thumbnails (`Ctrl+3`), Tree View (Hierarchy), Calculate Folder Sizes (Selected Tab), Show Hidden & System Files (`Ctrl+H`), Swap Left / Right Panes (`Ctrl+U`), Sync Opposite Pane to Current Path, Refresh (`F2`) |
 | **Bookmarks (`&B`)** | Add Current Folder to Bookmarks, Manage Bookmarks (`Ctrl+D`), plus direct one-click shortcuts to every saved bookmark (auto-updated) |
 | **Settings (`&S`)** | Preferences Dialog, Drive Bar (`Single` / `Both`), Right-Click Menu (`Program Menu` / `Windows Shell Menu`), Language (`System Auto` / `KO` / `EN` / `JA` / `ZH`), Open `starCmd.ini` |
 | **Help (`&H`)** | Keyboard Shortcuts reference, About `starCmd` (displays active `starCmd.ini` path) |
@@ -185,7 +189,7 @@ Measured on a release build (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`
 
 | Metric | Result |
 | --- | --- |
-| **Binary Size** (`starCmd.exe`, 7-size Icon + Manifest + VersionInfo) | **~1.00 MB** (`1,050,624 bytes`) |
+| **Binary Size** (`starCmd.exe`, 7-size Icon + Manifest + VersionInfo) | **~1.03 MB** (`1,076,224 bytes`) |
 | **20,000-File Parallel Natural Sort** | **6.27 ms** (`rayon` multi-core + raw-byte natural sort) |
 | **100,000-Cell Virtual Formatting** (Date + Size, Zero-Alloc / 0 syscalls) | **25.79 ms** (~0.05 ms per visible viewport frame) |
 | **Parallel Folder Size Calculation** (`598 MB` workspace tree) | **25.17 ms** (Zero-alloc UTF-16 `FindFirstFileExW` + `rayon`) |
@@ -206,7 +210,7 @@ You can configure options via **`Settings` → `Preferences...`** or edit `starC
 ```ini
 [General]
 language=auto                ; auto | ko | en | ja | zh
-drive_bar_mode=single        ; single | both
+drive_bar_mode=both          ; both | single
 context_menu_mode=app        ; app | windows
 show_hidden=false            ; true | false
 save_session_on_exit=true    ; true | false
@@ -229,6 +233,7 @@ Sections `[Window]`, `[LeftTabs]`, `[RightTabs]`, and `[Bookmarks]` store your w
 | `→` / `←` | Expand / collapse focused folder in Tree Mode |
 | `Backspace` | Navigate to parent directory |
 | `Alt + Left` / `Alt + Right` | Navigate Back / Forward in tab history |
+| `Ctrl + 1` / `2` / `3` | Switch view mode: Names Only (multi-column) / Details List / Thumbnails |
 | `Ctrl + L` | Focus address bar (type path + `Enter`) |
 | `Alt + F1` / `Alt + F2` | Drive selection popup for Left / Right pane |
 | `Space` / `Insert` | Toggle mark on item (`Space` also calculates folder size) |
@@ -272,6 +277,7 @@ starCmd/
     ├── i18n.rs                 # Static zero-overhead localization (KO / EN / JA / ZH + OS auto-detect)
     ├── zip_vfs.rs              # Virtual ZIP browsing (flat & tree), CP949/UTF-8 decoding, F3 preview & F5 extract
     ├── shell_menu.rs           # Native Windows Explorer right-click menu (IContextMenu / 2 / 3)
+    ├── thumb.rs                # Dynamic GDI+ 96x96 parallel image thumbnail engine & large icon tiles
     ├── fs_engine.rs            # FindFirstFileExW fast listing, tree listing, drive info, chunked copy/move/delete
     ├── worker.rs               # Rayon parallel folder size calc, parallel search & async file operations
     ├── icons.rs                # System Small ImageList & Zero-I/O extension icon cache

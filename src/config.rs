@@ -1,6 +1,6 @@
 use crate::i18n::LanguagePref;
 use crate::model::{
-    AppSession, Bookmark, ContextMenuMode, DriveBarMode, SortColumn, TabConfig,
+    AppSession, Bookmark, ContextMenuMode, DriveBarMode, SortColumn, TabConfig, ViewMode,
 };
 use std::collections::HashMap;
 use std::fs;
@@ -103,6 +103,10 @@ fn read_tabs(ini: &HashMap<String, HashMap<String, String>>, sec: &str) -> Vec<T
             .map(SortColumn::from_str)
             .unwrap_or_default();
         let sort_asc = get_bool(ini, sec, &format!("tab{}_asc", i), true);
+        let view_mode = get_str(ini, sec, &format!("tab{}_view", i))
+            .map(ViewMode::from_str)
+            .unwrap_or_default();
+        let calc_dir_size = get_bool(ini, sec, &format!("tab{}_calc_size", i), false);
         tabs.push(TabConfig {
             path: path.to_string(),
             locked,
@@ -110,6 +114,8 @@ fn read_tabs(ini: &HashMap<String, HashMap<String, String>>, sec: &str) -> Vec<T
             custom_title,
             sort_col,
             sort_asc,
+            view_mode,
+            calc_dir_size,
         });
     }
     tabs
@@ -183,6 +189,8 @@ pub fn serialize_ini(session: &AppSession) -> String {
             ));
             out.push_str(&format!("tab{}_sort={}\r\n", i, t.sort_col.as_str()));
             out.push_str(&format!("tab{}_asc={}\r\n", i, t.sort_asc));
+            out.push_str(&format!("tab{}_view={}\r\n", i, t.view_mode.as_str()));
+            out.push_str(&format!("tab{}_calc_size={}\r\n", i, t.calc_dir_size));
         }
         out.push_str("\r\n");
     };
@@ -312,6 +320,8 @@ mod tests {
         s.left_tabs[0].custom_title = Some("프로젝트".to_string());
         s.left_tabs[0].sort_col = SortColumn::Size;
         s.left_tabs[0].sort_asc = false;
+        s.left_tabs[0].view_mode = ViewMode::Thumbnails;
+        s.left_tabs[0].calc_dir_size = true;
 
         let text = serialize_ini(&s);
         let back = deserialize_ini(&text);
@@ -327,5 +337,7 @@ mod tests {
         assert_eq!(back.left_tabs[0].custom_title.as_deref(), Some("프로젝트"));
         assert_eq!(back.left_tabs[0].sort_col, SortColumn::Size);
         assert!(!back.left_tabs[0].sort_asc);
+        assert_eq!(back.left_tabs[0].view_mode, ViewMode::Thumbnails);
+        assert!(back.left_tabs[0].calc_dir_size);
     }
 }
