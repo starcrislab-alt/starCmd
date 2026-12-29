@@ -40,9 +40,9 @@ Download the standalone `starCmd.exe` binary and run it immediately — no insta
 | **Latest Build** | **[Direct Download `starCmd.exe` (Latest Release)](https://github.com/starcrislab-alt/starCmd/releases/latest/download/starCmd.exe)** |
 | **Releases Page** | [GitHub Releases (`v0.1.0`)](https://github.com/starcrislab-alt/starCmd/releases/latest) |
 | **Supported OS** | Windows 10 / 11 (64-bit, `x86_64`) |
-| **Distribution / Size** | Single portable executable (`~1.03 MB` / `1,076,224 bytes`) |
+| **Distribution / Size** | Single portable executable (`1.00 MB` / `1,048,576 bytes`) |
 | **Runtime Requirements** | None (no extra DLLs, WebView2, .NET, or VC++ Redistributable required) |
-| **SHA-256 (`v0.1.0`)** | `031cf3777ec89239e5825a8acb7e086b3634fc3f217174c0345524ffcb94f9f6` |
+| **SHA-256 (`v0.1.0`)** | `49a7f5dc3afee36bc1ed8b9bbea2fd72231d7042b53fba7dd077ab646cdea391` |
 
 > **Notes**
 > - **Instant Launch & Portable Config**: Place `starCmd.exe` in any folder and double-click to launch. All settings, tabs, window geometry, and bookmarks are automatically saved to `starCmd.ini` in the same folder.
@@ -189,7 +189,7 @@ Measured on a release build (`opt-level = 3`, `lto = "fat"`, `codegen-units = 1`
 
 | Metric | Result |
 | --- | --- |
-| **Binary Size** (`starCmd.exe`, 7-size Icon + Manifest + VersionInfo) | **~1.03 MB** (`1,076,224 bytes`) |
+| **Binary Size** (`starCmd.exe`, 7-size Icon + Manifest + VersionInfo) | **1.00 MB** (`1,048,576 bytes`) |
 | **20,000-File Parallel Natural Sort** | **6.27 ms** (`rayon` multi-core + raw-byte natural sort) |
 | **100,000-Cell Virtual Formatting** (Date + Size, Zero-Alloc / 0 syscalls) | **25.79 ms** (~0.05 ms per visible viewport frame) |
 | **Parallel Folder Size Calculation** (`598 MB` workspace tree) | **25.17 ms** (Zero-alloc UTF-16 `FindFirstFileExW` + `rayon`) |

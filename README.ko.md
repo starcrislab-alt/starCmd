@@ -40,9 +40,9 @@
 | **최신 빌드 다운로드** | **[`starCmd.exe` 직접 다운로드 (Latest Release)](https://github.com/starcrislab-alt/starCmd/releases/latest/download/starCmd.exe)** |
 | **릴리즈 페이지** | [GitHub Releases (`v0.1.0`)](https://github.com/starcrislab-alt/starCmd/releases/latest) |
 | **지원 환경** | Windows 10 / 11 (64-bit, `x86_64`) |
-| **배포 형태 / 크기** | 단일 포터블 실행 파일 (`~1.03 MB` / `1,076,224 bytes`) |
+| **배포 형태 / 크기** | 단일 포터블 실행 파일 (`1.00 MB` / `1,048,576 bytes`) |
 | **필수 런타임** | 없음 (추가 DLL, WebView2, .NET, VC++ 재배포 패키지 불필요) |
-| **SHA-256 (`v0.1.0`)** | `031cf3777ec89239e5825a8acb7e086b3634fc3f217174c0345524ffcb94f9f6` |
+| **SHA-256 (`v0.1.0`)** | `49a7f5dc3afee36bc1ed8b9bbea2fd72231d7042b53fba7dd077ab646cdea391` |
 
 > **사용 안내**
 > - **즉시 실행 & 포터블 설정**: 다운로드한 `starCmd.exe`를 원하는 폴더에 두고 더블클릭하면 바로 실행됩니다. 모든 설정, 탭, 창 크기, 즐겨찾기는 실행 파일과 같은 폴더의 `starCmd.ini`에 자동 저장됩니다.
@@ -189,7 +189,7 @@ Electron, WebView2, Qt/GTK 같은 무거운 런타임 없이 **단일 `.exe` 파
 
 | Metric | Result |
 | --- | --- |
-| **Binary Size** (`starCmd.exe`, 7종 멀티 해상도 아이콘 + 매니페스트 + 버전 정보) | **~1.03 MB** (`1,076,224 bytes`) |
+| **Binary Size** (`starCmd.exe`, 7종 멀티 해상도 아이콘 + 매니페스트 + 버전 정보) | **1.00 MB** (`1,048,576 bytes`) |
 | **20,000개 파일 병렬 자연 정렬** | **6.27 ms** (`rayon` 멀티코어 + Raw-byte 자연 정렬) |
 | **100,000개 셀 가상 포맷팅** (날짜 + 크기, 힙 할당 0회 / Syscall 0회) | **25.79 ms** (화면 1프레임 200셀 기준 ~0.05 ms) |
 | **병렬 폴더 용량 계산** (`598 MB` 워크스페이스 전체) | **25.17 ms** (Zero-alloc UTF-16 `FindFirstFileExW` + `rayon`) |
