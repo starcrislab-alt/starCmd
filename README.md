@@ -54,7 +54,7 @@ Download the standalone `starCmd.exe` binary and run it immediately — no insta
 ## Overview
 
 **starCmd** is a standalone, Total Commander-inspired dual-pane file manager for Windows 10 & 11 built with pure Rust and the native Win32 API.  
-With **no Electron, no WebView2, no Qt/GTK, and no external DLLs**, it launches instantaneously from a **single ~820 KB `.exe`** with embedded multi-resolution icon, PE version metadata, and Per-Monitor V2 DPI / ComCtl32 v6 manifest.
+With **no Electron, no WebView2, no Qt/GTK, and no external DLLs**, it launches instantaneously from a **single ~1.00 MB `.exe`** with embedded multi-resolution icon, PE version metadata, and Per-Monitor V2 DPI / ComCtl32 v6 manifest.
 
 ---
 
@@ -81,7 +81,7 @@ With **no Electron, no WebView2, no Qt/GTK, and no external DLLs**, it launches 
 ### High-Speed Engine & Built-In Tools
 - **Native Win32 Directory Enumeration**: Uses `FindFirstFileExW` with `FindExInfoBasic` (skips legacy 8.3 short names) and `FIND_FIRST_EX_LARGE_FETCH`, plus `\\?\` extended-length path support
 - **Zero-Lag Virtual Rendering**: `LVS_OWNERDATA` virtual ListView + `LVS_EX_DOUBLEBUFFER` + off-screen double-buffered chrome + Zero-I/O system icon cache (`SHGetFileInfoW` with `SHGFI_USEFILEATTRIBUTES`)
-- **Async File Operations**: 1 MiB chunked copy/move, O(1) instant same-volume move, Recycle Bin (`SHFileOperationW`) or permanent delete, all backed by a responsive progress dialog with cancellation
+- **Async File Operations**: Hardware-accelerated Win32 `CopyFileExW` copy, O(1) instant same-volume move, Recycle Bin (`SHFileOperationW`) or permanent delete, all backed by a responsive progress dialog with cancellation
 - **Built-In ZIP Virtual Folder Browsing**:
   - Press `Enter` or double-click any `.zip` file to browse its contents directly inside the same pane like a regular folder (including nested folders, Tree View, Quick Filter, and CP949/UTF-8 filename decoding)
   - Preview files inside a ZIP in memory with `F3` (Text / Hex), extract selected files/folders with `F5`, or open files directly via temporary extraction
@@ -99,6 +99,83 @@ With **no Electron, no WebView2, no Qt/GTK, and no external DLLs**, it launches 
   - **Program Menu**: Lightweight starCmd context menu tailored for keyboard/dual-pane workflows
   - **Windows Context Menu**: True native Windows Explorer shell menu via COM (`IShellFolder` + `IContextMenu` / `IContextMenu2` / `IContextMenu3`) supporting all installed shell extensions (7-Zip, Git, VS Code, Open With, Send To, Properties, etc.)
 - **Bookmarks (`Ctrl+D`)**: Quick-jump popup menu and dedicated Bookmark Manager persisted in `starCmd.ini`
+
+---
+
+## Complete Feature Guide
+
+### 1. Window Layout & Interface
+```text
+┌──────────────────────────────────────────────────────────────────────┐
+│ Menu Bar: File | Tabs | View | Bookmarks | Settings | Help           │
+├──────────────────────────────────────────────────────────────────────┤
+│ Toolbar : [C:] [D:] ... | [Tree View] [Calc Size] | Drive Free Space │
+├──────────────────────────────────┬───────────────────────────────────┤
+│ (Both mode) Left Drive Bar       │ (Both mode) Right Drive Bar       │
+│ Left Tabs [Tab1] [Tab2] [+]      │ Right Tabs [Tab1] [+]             │
+│ [◀][▶][▲][★] Address Bar         │ [◀][▶][▲][★] Address Bar          │
+│ Virtual File List (Name/Ext/Size │ Virtual File List (Name/Ext/Size  │
+│  /Modified/Attr)                 │  /Modified/Attr)                  │
+│ Filter: [_________________] [×]  │ Filter: [_________________] [×]   │
+│ Left Status Bar (Selected/Total) │ Right Status Bar (Selected/Total) │
+├──────────────────────────────────┴───────────────────────────────────┤
+│ F-Key Bar: [F3 View] [F4 Edit] [F5 Copy] [F6 Move] [F7 MkDir] ...    │
+└──────────────────────────────────────────────────────────────────────┘
+```
+- **Active Pane Indicator**: The active pane is highlighted with a blue accent line above its address bar and active tab; press `Tab` or click any pane to switch.
+- **Draggable Splitter**: Drag the center divider to resize panes freely, or **double-click the splitter** to reset to an exact 50:50 split.
+- **Clickable F-Key Bar**: All 8 bottom buttons (`F3 View`, `F4 Edit`, `F5 Copy`, `F6 Move`, `F7 MkDir`, `F8 Delete`, `Alt+F7 Search`, `Ctrl+T NewTab`) work via both keyboard shortcuts and mouse clicks.
+
+### 2. Menu Bar Reference
+| Menu | Included Actions |
+| --- | --- |
+| **File (`&F`)** | View File (`F3`), Edit (`F4`), Copy / Extract (`F5`), Move (`F6`), Rename (`Shift+F6`), New Folder (`F7`), Delete to Recycle Bin (`F8`), Permanent Delete (`Shift+F8`), Parallel Subfolder Search (`Alt+F7`), Exit (`Alt+F4`) |
+| **Tabs (`&T`)** | New Tab (`Ctrl+T`), Close Current Tab (`Ctrl+W`), Lock / Unlock Current Tab, Close Other Tabs |
+| **View (`&V`)** | Tree View (Expand Subfolders), Calculate Folder Sizes (incl. Tree Subfolders), Show Hidden & System Files (`Ctrl+H`), Swap Left / Right Panes (`Ctrl+U`), Sync Opposite Pane to Current Path, Refresh (`F2`) |
+| **Bookmarks (`&B`)** | Add Current Folder to Bookmarks, Manage Bookmarks (`Ctrl+D`), plus direct one-click shortcuts to every saved bookmark (auto-updated) |
+| **Settings (`&S`)** | Preferences Dialog, Drive Bar (`Single` / `Both`), Right-Click Menu (`Program Menu` / `Windows Shell Menu`), Language (`System Auto` / `KO` / `EN` / `JA` / `ZH`), Open `starCmd.ini` |
+| **Help (`&H`)** | Keyboard Shortcuts reference, About `starCmd` (displays active `starCmd.ini` path) |
+
+### 3. Detailed Feature Walkthrough
+
+#### Multi-Tab & Tab Locking
+- **Create / Close**: Press `Ctrl+T`, click `+`, or double-click the empty area of a tab bar to open a new tab at the current folder. Close with `Ctrl+W`, clicking `×`, or middle-clicking a tab.
+- **Tab Context Menu (Right-Click Tab)**: New Tab, Duplicate Tab, **Lock Tab**, Return to Locked Root, Rename Tab (custom display label), Open in Opposite Pane, Close Tab, Close Other Tabs.
+- **Locked Tab Behavior**: Locked tabs show an orange `* ` prefix and `L` badge, prompt for confirmation before closing, survive "Close Other Tabs", and return instantly to their locked root folder when double-clicked.
+- **Session Persistence**: When enabled in Settings, all left/right tabs, locked roots, custom titles, sort columns, splitter ratio, and window bounds are saved to `starCmd.ini` on exit and restored on launch (background tabs load lazily).
+
+#### Tree View & Selective Folder Size Calculation
+- **Toggle Tree View**: Click **`Tree View`** on the toolbar (or `View → Tree View`) to expand the current folder and its subdirectories hierarchically (`▾` / `▸` with depth indentation) inside the same list view.
+- **Expand / Collapse**: Use `Enter`, double-click, `→` (expand), or `←` (collapse) on any folder node. Right-click a folder in Tree View and select **"Navigate into Folder"** to rebase the view on that subfolder.
+- **Selective Subdirectory Size Calculation**:
+  - When **`Calc Size`** is **OFF**, folders show `<DIR>` instantly with zero extra disk scanning.
+  - When **`Calc Size`** is **ON**, all visible folders — including nested subfolders expanded in Tree View — have their sizes computed in parallel (`rayon`) and displayed live in the `Size` column. Toggling it OFF cancels any in-flight calculation and restores `<DIR>`.
+
+#### In-Pane ZIP Archive Browsing
+- **Open Like a Folder**: Press `Enter` or double-click any `.zip` file (or type its path in the address bar) to browse inside the archive in the same pane (`[ZIP]` badge shown in the header and status bar).
+- **In-Memory Speed**: The central directory and folder sizes are indexed once into memory (`ZipIndex`), making subsequent folder navigation, sorting, quick filtering, and Tree View inside the ZIP instantaneous.
+- **Encoding Support**: Automatically decodes both UTF-8 and Windows local ANSI (CP949 / Shift-JIS / GBK) ZIP filenames without garbled characters.
+- **Operations Inside ZIP**:
+  - `F3` opens files directly from the archive into the built-in Text/Hex viewer without extracting to disk.
+  - `F5` extracts marked or focused files/folders (preserving directory structure, protected against Zip Slip) to the opposite pane or any chosen destination.
+  - `Enter` / double-click on a file extracts it to `%TEMP%\starCmd_zip\` and opens it with the default Windows application.
+  - `Backspace` or `[..]` navigates up inside the ZIP and exits back to the host folder from the ZIP root.
+
+#### File Operations, Marking & Sorting
+- **Total Commander Marking**: Press `Space` (also calculates folder size) or `Insert` to mark items in red highlight and advance the cursor. Use `Ctrl+A` (select all), `Num +` (select by wildcard), `Num -` (deselect by wildcard), and `Num *` (invert selection).
+- **Copy / Move / Delete**: `F5` copies via Win32 `CopyFileExW` (preserving metadata/timestamps with live progress & cancel), `F6` performs instant O(1) rename on the same drive or cross-volume copy+delete, `F8`/`Delete` moves to Recycle Bin, and `Shift+F8`/`Shift+Delete` permanently deletes after confirmation.
+- **Rename & Nested MkDir**: `Shift+F6` renames in place; `F7` creates single or nested folders (e.g., `docs\2026\specs`).
+- **Sorting**: Click any column header (`Name`, `Ext`, `Size`, `Modified`) to sort ascending/descending (`▲`/`▼`) with directories first and natural numeric ordering (`file2` < `file10`). Folders with 2,048+ entries sort in parallel across CPU cores.
+
+#### Built-In Fast Viewer (`F3`), Quick Filter (`Ctrl+S`) & Parallel Search (`Alt+F7`)
+- **F3 Fast Viewer**: Opens a modeless window instantly (up to 1 MiB preview, multiple viewer windows supported), auto-detects binary vs. text (UTF-8 / UTF-16LE BOM), and toggles **Text ↔ Hex dump** via `H` or the button (`Esc` closes).
+- **Quick Filter (`Ctrl+S`)**: Type any substring or wildcard (`*.rs`, `*test*`) in the bottom filter box to filter the current pane in real time; press `Esc` or click `×` to clear.
+- **Parallel Subfolder Search (`Alt+F7`)**: Multi-threaded directory walker supporting wildcard filename matching and zero-allocation streaming content search (case-insensitive ASCII & UTF-8). Double-click any result or press `Enter` to jump the active pane directly to that file.
+
+#### Context Menu Modes, Drive Bars & Multi-Language Settings
+- **Drive Bar Position**: Switch live between **Single** (shared top bar) and **Both** (independent drive bars + free-space readout on Left and Right panes).
+- **Right-Click Menu Mode**: Switch live between **Program Menu** (fast built-in starCmd menu with Open, View, Edit, Copy, Move, Rename, Delete, New Tab, Opposite Pane, Copy Path, Open in Explorer, PowerShell Here, Folder Sizes, Properties) and **Windows Context Menu** (full native Explorer `IContextMenu` shell extensions).
+- **Languages**: Automatically detects Windows OS language on first run (`language=auto`), with live switching among **Korean, English, Japanese, and Simplified Chinese** via `Settings → Language` or Preferences.
 
 ---
 
